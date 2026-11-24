@@ -1,0 +1,17 @@
+{
+    "name": "env-guardian",
+    "displayName": "Env Guardian",
+    "version": "0.1.0",
+    "engines": {
+        "vscode": "^1.85.0"
+    },
+    "main": "./src/extension.js",
+    "contributes": {
+        "commands": [
+            {
+                "command": "envGuardian.check",
+                "title": "Env Guardian: Проверить проект"
+            }
+        ]
+    }
+}
