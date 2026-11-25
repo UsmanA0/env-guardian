@@ -1,6 +1,7 @@
 const vscode = require('vscode');
 const { parseEnvKeys } = require('./env');
 const { readPythonKeys } = require('./python');
+const { provideCodeActions } = require('./quickFixes');
 
 async function checkProject(problems) {
     const folders = vscode.workspace.workspaceFolders ?? [];
@@ -17,8 +18,8 @@ async function checkProject(problems) {
     let declaredKeys;
 
     try {
-        const bytes = await vscode.workspace.fs.readFile(template);
-        declaredKeys = parseEnvKeys(Buffer.from(bytes).toString('utf8'));
+        const templateDocument = await vscode.workspace.openTextDocument(template);
+        declaredKeys = parseEnvKeys(templateDocument.getText());
     } catch (error) {
         const message = error.code === 'FileNotFound'
             ? 'В корне проекта нет .env.example.'
@@ -50,6 +51,7 @@ async function checkProject(problems) {
             );
 
             warning.source = 'Env Guardian';
+            warning.code = read.key;
             warnings.push(warning);
         }
 
@@ -73,7 +75,13 @@ function activate(context) {
         }
     });
 
-    context.subscriptions.push(command, problems);
+    const fixes = vscode.languages.registerCodeActionsProvider(
+    { scheme: 'file', pattern: '**/*.py' },
+    { provideCodeActions },
+    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+    );
+
+    context.subscriptions.push(command, problems, fixes);
 }
 
 module.exports = { activate };
