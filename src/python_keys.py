@@ -5,6 +5,7 @@ import sys
 
 def find_env_reads(source):
     reads = []
+    lines = source.split("\n")
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and node.args:
             if ast.unparse(node.func) not in ("os.getenv", "os.environ.get"):
@@ -18,7 +19,16 @@ def find_env_reads(source):
             continue
 
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
-            reads.append({"key": key.value, "line": key.lineno})
+            read = {"key": key.value, "line": key.lineno}
+
+            if key.lineno == key.end_lineno:
+                line = lines[key.lineno - 1].encode("utf-8")
+                literal = line[key.col_offset:key.end_col_offset].decode("utf-8")
+                if literal in ('"' + key.value + '"', "'" + key.value + "'"):
+                    prefix = line[:key.col_offset].decode("utf-8")
+                    read["column"] = len(prefix.encode("utf-16-le")) // 2 + 1
+
+            reads.append(read)
 
     return sorted(reads, key=lambda item: item["line"])
 

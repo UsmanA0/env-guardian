@@ -44,8 +44,12 @@ async function checkProject(problems) {
             }
 
             const line = document.lineAt(read.line - 1);
+            const range = read.column === undefined
+                ? line.range
+                : new vscode.Range(line.lineNumber, read.column,
+                                    line.lineNumber, read.column + read.key.length);
             const warning = new vscode.Diagnostic(
-                line.range,
+                range,
                 `${read.key} отсутствует в .env.example`,
                 vscode.DiagnosticSeverity.Warning
             );
