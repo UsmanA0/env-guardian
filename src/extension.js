@@ -1,34 +1,79 @@
 const vscode = require('vscode');
 const { parseEnvKeys } = require('./env');
+const { readPythonKeys } = require('./python');
 
-function activate(context) {
-    const command = vscode.commands.registerCommand('envGuardian.check', async () => {
-        const folders = vscode.workspace.workspaceFolders ?? [];
+async function checkProject(problems) {
+    const folders = vscode.workspace.workspaceFolders ?? [];
 
-        if (folders.length !== 1) {
-            vscode.window.showWarningMessage('Открой одну папку проекта.');
-            return;
-        }
+    if (folders.length !== 1) {
+        vscode.window.showWarningMessage('Открой одну папку проекта.');
+        return;
+    }
 
-        const template = vscode.Uri.joinPath(folders[0].uri, '.env.example');
+    problems.clear();
 
-        try {
-            const bytes = await vscode.workspace.fs.readFile(template);
-            const text = Buffer.from(bytes).toString('utf8');
-            const keys = parseEnvKeys(text);
+    const folder = folders[0];
+    const template = vscode.Uri.joinPath(folder.uri, '.env.example');
+    let declaredKeys;
 
-            vscode.window.showInformationMessage(`Ключей в .env.example: ${keys.size}`);
-        } catch (error) {
-            if (error.code === 'FileNotFound') {
-                vscode.window.showWarningMessage('В корне папки нет .env.example.');
-                return;
+    try {
+        const bytes = await vscode.workspace.fs.readFile(template);
+        declaredKeys = parseEnvKeys(Buffer.from(bytes).toString('utf8'));
+    } catch (error) {
+        const message = error.code === 'FileNotFound'
+            ? 'В корне проекта нет .env.example.'
+            : `Не удалось прочитать .env.example: ${error.message}`;
+        vscode.window.showWarningMessage(message);
+        return;
+    }
+
+    const pattern = new vscode.RelativePattern(folder, '**/*.py');
+    const exclude = '**/{.venv,venv,node_modules,__pycache__,build,dist}/**';
+    const files = await vscode.workspace.findFiles(pattern, exclude);
+    let missingCount = 0;
+
+    for (const uri of files) {
+        const document = await vscode.workspace.openTextDocument(uri);
+        const reads = await readPythonKeys(document.getText());
+        const warnings = [];
+
+        for (const read of reads) {
+            if (declaredKeys.has(read.key)) {
+                continue;
             }
 
-            vscode.window.showErrorMessage(`Не удалось прочитать .env.example: ${error.message}`);
+            const line = document.lineAt(read.line - 1);
+            const warning = new vscode.Diagnostic(
+                line.range,
+                `${read.key} отсутствует в .env.example`,
+                vscode.DiagnosticSeverity.Warning
+            );
+
+            warning.source = 'Env Guardian';
+            warnings.push(warning);
+        }
+
+        problems.set(uri, warnings);
+        missingCount += warnings.length;
+    }
+
+    vscode.window.showInformationMessage(
+        `Проверено Python-файлов: ${files.length}. Предупреждений: ${missingCount}.`
+    );
+}
+
+function activate(context) {
+    const problems = vscode.languages.createDiagnosticCollection('envGuardian');
+
+    const command = vscode.commands.registerCommand('envGuardian.check', async () => {
+        try {
+            await checkProject(problems);
+        } catch (error) {
+            vscode.window.showErrorMessage(`Проверка прервана: ${error.message}`);
         }
     });
 
-    context.subscriptions.push(command);
+    context.subscriptions.push(command, problems);
 }
 
 module.exports = { activate };
