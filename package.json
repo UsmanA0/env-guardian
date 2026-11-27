@@ -1,16 +1,35 @@
 {
     "name": "env-guardian",
     "displayName": "Env Guardian",
-    "version": "0.1.0",
+    "description": "Проверка переменных окружения в Python-проектах",
+    "version": "0.2.0",
+    "publisher": "env-guardian-lab",
     "engines": {
         "vscode": "^1.85.0"
     },
     "main": "./src/extension.js",
+    "activationEvents": [
+        "onStartupFinished"
+    ],
+    "capabilities": {
+        "untrustedWorkspaces": {
+            "supported": false
+        }
+    },
+    "files": [
+        "src/*.js",
+        "src/*.py",
+        "README.md"
+    ],
     "contributes": {
         "commands": [
             {
                 "command": "envGuardian.check",
                 "title": "Env Guardian: Проверить проект"
+            },
+            {
+                "command": "envGuardian.usages",
+                "title": "Env Guardian: Найти использования ключа"
             }
         ]
     }

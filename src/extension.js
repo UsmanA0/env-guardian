@@ -1,146 +1,116 @@
 const vscode = require('vscode');
-const { parseEnvLines, parseEnvKeys } = require('./env');
-const { readPythonKeys } = require('./python');
+const { scanProject } = require('./project');
+const { showUsages } = require('./usages');
 const { provideCodeActions } = require('./quickFixes');
-
-
-async function openIfExists(uri) {
-    const opened = vscode.workspace.textDocuments.find(
-        document => document.uri.toString() === uri.toString()
-    );
-
-    if (opened) return opened;
-
-    try {
-        await vscode.workspace.fs.stat(uri);
-    } catch (error) {
-        if (error.code === 'FileNotFound') return undefined;
-        throw error;
-    }
-
-    return vscode.workspace.openTextDocument(uri);
-}
-
-function checkLocalEnv(template, declared, localEnv) {
-    if (!localEnv) {
-        const issue = new vscode.Diagnostic(
-            new vscode.Range(0, 0, 0, 0),
-            'В корне проекта отсутствует файл .env.',
-            vscode.DiagnosticSeverity.Warning
-        );
-        issue.source = 'Env Guardian';
-        return [issue];
-    }
-
-    const localKeys = parseEnvKeys(localEnv.getText());
-    const warnings = [];
-
-    for (const [key, line] of declared) {
-        if (localKeys.has(key)) continue;
-
-        const issue = new vscode.Diagnostic(
-            template.lineAt(line).range,
-            `${key} объявлен в .env.example, но отсутствует в .env`,
-            vscode.DiagnosticSeverity.Warning
-        );
-
-        issue.source = 'Env Guardian';
-        warnings.push(issue);
-    }
-
-    return warnings;
-}
-
-async function checkPythonFile(document, declared) {
-    const reads = await readPythonKeys(document.getText());
-    const warnings = [];
-
-    for (const read of reads) {
-        if (declared.has(read.key)) continue;
-
-        const line = document.lineAt(read.line - 1);
-        const range = read.column === undefined
-            ? line.range
-            : new vscode.Range(
-                line.lineNumber, read.column,
-                line.lineNumber, read.column + read.key.length
-            );
-
-        const issue = new vscode.Diagnostic(
-            range,
-            `${read.key} отсутствует в .env.example`,
-            vscode.DiagnosticSeverity.Warning
-        );
-
-        issue.source = 'Env Guardian';
-        issue.code = read.key;
-        warnings.push(issue);
-    }
-
-    return warnings;
-}
-
-async function checkProject(problems) {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-
-    if (folders.length !== 1) {
-        vscode.window.showWarningMessage('Открой одну папку проекта.');
-        return;
-    }
-
-    problems.clear();
-
-    const folder = folders[0];
-    const templateUri = vscode.Uri.joinPath(folder.uri, '.env.example');
-    const template = await openIfExists(templateUri);
-
-    if (!template) {
-        vscode.window.showWarningMessage('В корне проекта нет .env.example.');
-        return;
-    }
-
-    const declared = parseEnvLines(template.getText());
-    const localUri = vscode.Uri.joinPath(folder.uri, '.env');
-    const localEnv = await openIfExists(localUri);
-    const envWarnings = checkLocalEnv(template, declared, localEnv);
-    problems.set(templateUri, envWarnings);
-
-    const pattern = new vscode.RelativePattern(folder, '**/*.py');
-    const exclude = '**/{.venv,venv,node_modules,__pycache__,build,dist}/**';
-    const files = await vscode.workspace.findFiles(pattern, exclude);
-    let pythonCount = 0;
-
-    for (const uri of files) {
-        const document = await vscode.workspace.openTextDocument(uri);
-        const warnings = await checkPythonFile(document, declared);
-        problems.set(uri, warnings);
-        pythonCount += warnings.length;
-    }
-
-    vscode.window.showInformationMessage(
-        `Проверено Python-файлов: ${files.length}. ` +
-        `Предупреждений в Python: ${pythonCount}, по .env: ${envWarnings.length}.`
-    );
-}
 
 function activate(context) {
     const problems = vscode.languages.createDiagnosticCollection('envGuardian');
+    let timer;
+    let revision = 0;
 
-    const command = vscode.commands.registerCommand('envGuardian.check', async () => {
-        try {
-            await checkProject(problems);
-        } catch (error) {
-            vscode.window.showErrorMessage(`Проверка прервана: ${error.message}`);
+    async function check(mode) {
+        clearTimeout(timer);
+        const current = ++revision;
+        const folders = vscode.workspace.workspaceFolders ?? [];
+
+        if (folders.length !== 1 || folders[0].uri.scheme !== 'file') {
+            problems.clear();
+            if (mode !== 'auto') {
+                vscode.window.showWarningMessage('Открой одну локальную папку проекта.');
+            }
+            return;
         }
-    });
 
-    const fixes = vscode.languages.registerCodeActionsProvider(
-        { scheme: 'file', pattern: '**/*.py' },
-        { provideCodeActions },
-        { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+        try {
+            const result = await scanProject(folders[0], () => current === revision);
+            if (current !== revision) return;
+
+            problems.clear();
+
+            if (!result) {
+                if (mode !== 'auto') {
+                    vscode.window.showWarningMessage('В корне проекта нужен .env.example.');
+                }
+                return;
+            }
+
+            problems.set(result.diagnostics);
+
+            if (mode === 'manual') {
+                vscode.window.showInformationMessage(
+                    `Предупреждений в Python: ${result.pythonWarnings}, по .env: ${result.envWarnings}.`
+                );
+            }
+
+            return result;
+        } catch (error) {
+            if (current !== revision) return;
+            problems.clear();
+
+            const message = error.code === 'ENOENT'
+                ? 'Не удалось запустить python3.'
+                : error.message;
+
+            if (mode === 'auto') {
+                console.error('Env Guardian:', message);
+            } else {
+                vscode.window.showErrorMessage(`Env Guardian: ${message}`);
+            }
+        }
+    }
+
+    function scheduleCheck() {
+        revision++;
+        clearTimeout(timer);
+        timer = setTimeout(() => check('auto'), 500);
+    }
+
+    function onFileChanged(uri) {
+        if (!vscode.workspace.getWorkspaceFolder(uri)) return;
+
+        const path = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+
+        if (path === '.env' || path === '.env.example') {
+            scheduleCheck();
+            return;
+        }
+
+        const excluded = /(^|\/)(\.git|\.venv|venv|node_modules|__pycache__|site-packages|build|dist)\//;
+        if (path.endsWith('.py') && !excluded.test(path)) scheduleCheck();
+    }
+
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{*.py,.env,.env.example}');
+
+    context.subscriptions.push(
+        problems,
+        watcher,
+        watcher.onDidCreate(onFileChanged),
+        watcher.onDidChange(onFileChanged),
+        watcher.onDidDelete(onFileChanged),
+        vscode.workspace.onDidSaveTextDocument(doc => onFileChanged(doc.uri)),
+        vscode.workspace.onDidChangeWorkspaceFolders(scheduleCheck),
+        vscode.commands.registerCommand('envGuardian.check', () => check('manual')),
+        vscode.commands.registerCommand('envGuardian.usages', async () => {
+            const result = await check('navigation');
+            if (!result) return;
+
+            const current = revision;
+            await showUsages(result.usages, () => current === revision);
+        }),
+        vscode.languages.registerCodeActionsProvider(
+            { scheme: 'file', pattern: '**/*.py' },
+            { provideCodeActions },
+            { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+        ),
+        {
+            dispose() {
+                revision++;
+                clearTimeout(timer);
+            }
+        }
     );
 
-    context.subscriptions.push(command, problems, fixes);
+    scheduleCheck();
 }
 
 module.exports = { activate };
